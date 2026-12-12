@@ -48,6 +48,26 @@ services:
       - "8081:8081"
     restart: unless-stopped
 
+  # Replicates MongoDB (via change streams) into buckets and streams them to terminals.
+  powersync:
+    image: journeyapps/powersync-service:1.31.1
+    depends_on:
+      mongo-rs-init:
+        condition: service_completed_successfully
+      server: # PowerSync fetches the API's JWKS
+        condition: service_started
+    environment:
+      POWERSYNC_CONFIG_PATH: /config/service.yaml
+    volumes:
+      - ./powersync:/config:ro
+    ports:
+      - "8090:8080" # the PowerSync port in the API contract
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:8080/probes/liveness').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 2s
+      retries: 30
+    restart: unless-stopped
+
 volumes:
   mongo-data:
   api-keys:

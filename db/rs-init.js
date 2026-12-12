@@ -9,4 +9,5 @@ while (!db.hello().isWritablePrimary) sleep(500);
 
 if (db.getSiblingDB('pos').getCollectionNames().length === 0) {
   load('/db/init.js');
+  load('/db/powersync.js');
 }

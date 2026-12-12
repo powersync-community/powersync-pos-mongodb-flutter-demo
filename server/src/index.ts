@@ -50,35 +50,49 @@ app.get('/api/sales', requireAuth, async (_req, res) => {
   })));
 });
 
+// Safe to repeat: the device sends its own IDs and retries until it gets an answer.
 app.post('/api/sales', requireAuth, async (req, res) => {
-  const { kind, total, original_sale_id, lines = [] } = req.body;
+  const { id, sold_at, kind, total, original_sale_id, lines = [] } = req.body;
   const { terminalId, storeId } = res.locals.auth as Auth;
   const store = new UUID(storeId);
+  const saleId = id ? new UUID(id) : new UUID(); // Older app versions send no ID.
   // Production: validate the request (kind, lines, quantities, and a refund's total against the sale).
+  // A repeat of a sale that's already stored gets 200 before any business rule runs.
+  // Production: if the existing sale belongs to another store or terminal, return 400 instead.
+  if (id && (await sales.findOne({ _id: saleId }, { projection: { _id: 1 } }))) {
+    res.json({ id: saleId.toHexString() });
+    return;
+  }
   if (kind === 'refund' && !(UUID.isValid(original_sale_id ?? '') &&
       (await sales.findOne({ _id: new UUID(original_sale_id), store_id: store, kind: 'sale' })))) {
     res.status(404).json({ error: 'Sale not found.' });
     return;
   }
-  const saleId = new UUID();
   try {
     // The sale and its lines in one transaction.
     await client.withSession((session) => session.withTransaction(async () => {
       await sales.insertOne({
-        _id: saleId, store_id: store, terminal_id: terminalId, sold_at: new Date(),
+        _id: saleId, store_id: store, terminal_id: terminalId,
+        sold_at: sold_at ? new Date(sold_at) : new Date(), // Production: check sold_at against a wrong device clock.
         total: Decimal128.fromString(String(total)), kind,
         original_sale_id: kind === 'refund' ? new UUID(original_sale_id) : null,
       }, { session });
       if (lines.length) {
-        await saleLines.insertMany(lines.map((l: { product_id: string; qty: number; unit_price: number }) => ({
-          _id: new UUID(), sale_id: saleId, store_id: store, product_id: new UUID(l.product_id),
+        await saleLines.insertMany(lines.map((l: { id?: string; product_id: string; qty: number; unit_price: number | string }) => ({
+          _id: l.id ? new UUID(l.id) : new UUID(), sale_id: saleId, store_id: store, product_id: new UUID(l.product_id),
           qty: l.qty, unit_price: Decimal128.fromString(String(l.unit_price)),
         })), { session });
       }
     }));
   } catch (e) {
+    if (!(e instanceof MongoServerError) || e.code !== 11000) throw e;
+    // A concurrent copy of this request committed first.
+    if (await sales.findOne({ _id: saleId }, { projection: { _id: 1 } })) {
+      res.json({ id: saleId.toHexString() });
+      return;
+    }
     // The unique index on refunds: this sale already has one.
-    if (e instanceof MongoServerError && e.code === 11000 && e.keyPattern?.original_sale_id) {
+    if (e.keyPattern?.original_sale_id) {
       res.status(409).json({ error: 'This sale was already refunded.' });
       return;
     }

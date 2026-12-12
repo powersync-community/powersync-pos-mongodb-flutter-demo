@@ -1,0 +1,21 @@
+# PowerSync Service config (self-hosted).
+replication:
+  connections:
+    - type: mongodb
+      uri: mongodb://powersync:powersync@mongo:27017/pos # Local development credentials. authSource defaults to pos.
+      post_images: read_only # db/powersync.js enables post-images on each synced collection
+
+# Bucket storage: the same replica set, database powersync_storage.
+storage:
+  type: mongodb
+  uri: mongodb://powersync_storage:powersync@mongo:27017/powersync_storage # Local development credentials.
+
+port: 8080
+
+sync_config:
+  path: sync-config.yaml
+
+# The API's own tokens: PowerSync checks them against the API's JWKS.
+client_auth:
+  jwks_uri: http://server:8081/.well-known/jwks.json
+  audience: ["pos-api"]

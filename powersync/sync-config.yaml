@@ -1,0 +1,15 @@
+config:
+  edition: 3
+
+streams:
+  # Every terminal gets the active catalog. Taking a product off sale removes it from terminals.
+  catalog:
+    auto_subscribe: true
+    query: SELECT *, _id AS id FROM products WHERE active = true
+
+  # Production: this syncs every sale the store has made. Archive old sales on the server, or filter on a flag field.
+  store_sales:
+    auto_subscribe: true
+    queries:
+      - SELECT *, _id AS id FROM sales WHERE store_id = auth.parameter('store_id')
+      - SELECT *, _id AS id FROM sale_lines WHERE store_id = auth.parameter('store_id')

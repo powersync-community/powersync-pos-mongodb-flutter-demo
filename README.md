@@ -5,6 +5,7 @@ The companion repo for the PowerSync guide *Migrating a MongoDB and Flutter Poin
 | Branch | State |
 |---|---|
 | `main` | The starting point: an **online-only** REST app. MongoDB 8.0, an Express API in TypeScript, a Flutter app that calls the API for every read and write. See [SPEC.md](SPEC.md). |
+| `powersync-backend` | Adds the PowerSync Service: MongoDB post-images and a replication user (`db/powersync.js`), Sync Streams, the API's JWKS for auth, and an idempotent `POST /api/sales`. See [SPEC_POWERSYNC_EXISTING_API.md](SPEC_POWERSYNC_EXISTING_API.md). |
 
 ## Prerequisites
 
@@ -15,15 +16,20 @@ The companion repo for the PowerSync guide *Migrating a MongoDB and Flutter Poin
 
 ```bash
 cp .env.template .env               # local-development passwords; edit if you like
-docker compose up -d --build        # MongoDB and the API
+docker compose up -d --build        # MongoDB, the API (:8081), PowerSync (:8090)
 cd app && flutter run               # with an emulator running
 ```
 
 | Container | What it does |
 |---|---|
 | `mongo` | MongoDB 8.0, a single-node replica set with access control on |
-| `mongo-rs-init` | One-shot: starts the replica set and, on an empty database, runs `db/init.js` (collections, indexes, seed, the API's user) |
+| `mongo-rs-init` | One-shot: starts the replica set and, on an empty database, runs `db/init.js` (collections, indexes, seed, the API's user) and `db/powersync.js` (post-images, the `powersync` and `powersync_storage` users) |
 | `server` | The API on http://localhost:8081. It signs its tokens with a key it generates on first start, and publishes the public key at `/.well-known/jwks.json` |
+| `powersync` | The PowerSync Service on http://localhost:8090. It replicates `pos` through change streams (`powersync/sync-config.yaml` says what each terminal gets), keeps its buckets in the `powersync_storage` database, and checks the API's tokens against the API's JWKS |
+
+To check PowerSync is replicating: `docker compose logs powersync | grep 'Activated new replication stream'`.
+
+Switching from `main` with an existing volume: `docker compose down -v` first, so `db/powersync.js` runs (or run it by hand: `docker compose exec -T mongo sh -c 'mongosh -u root -p "$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin' < db/powersync.js`).
 
 The app makes up a terminal ID on first launch. Every terminal is in the same store.
 
