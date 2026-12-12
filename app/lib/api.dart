@@ -16,38 +16,6 @@ class ApiException implements Exception {
   String toString() => message;
 }
 
-class Product {
-  Product.fromJson(Map<String, dynamic> j)
-    : id = j['id'],
-      sku = j['sku'],
-      name = j['name'],
-      price = (j['price'] as num).toDouble();
-  final String id;
-  final String sku;
-  final String name;
-  final double price;
-}
-
-class Sale {
-  Sale.fromJson(Map<String, dynamic> j)
-    : id = j['id'],
-      terminalId = j['terminal_id'],
-      soldAt = DateTime.parse(j['sold_at']),
-      total = (j['total'] as num).toDouble(),
-      kind = j['kind'],
-      originalSaleId = j['original_sale_id'],
-      items = j['items'],
-      refunded = j['refunded'];
-  final String id;
-  final String terminalId;
-  final DateTime soldAt;
-  final double total;
-  final String kind;
-  final String? originalSaleId;
-  final int items;
-  final bool refunded;
-}
-
 /// Every call to the API. Network errors and timeouts propagate as they are.
 class Api {
   Api._(this.terminalId);
@@ -81,10 +49,6 @@ class Api {
         .timeout(const Duration(seconds: 10));
     return _decode(res)['token'];
   }
-
-  Future<List<Product>> products() async => [for (final p in await _send('GET', '/api/products')) Product.fromJson(p)];
-
-  Future<List<Sale>> sales() async => [for (final s in await _send('GET', '/api/sales')) Sale.fromJson(s)];
 
   Future<void> postSale(Map<String, dynamic> sale) => _send('POST', '/api/sales', sale);
 

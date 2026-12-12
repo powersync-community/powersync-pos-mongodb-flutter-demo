@@ -6,6 +6,7 @@ The companion repo for the PowerSync guide *Migrating a MongoDB and Flutter Poin
 |---|---|
 | `main` | The starting point: an **online-only** REST app. MongoDB 8.0, an Express API in TypeScript, a Flutter app that calls the API for every read and write. See [SPEC.md](SPEC.md). |
 | `powersync-backend` | Adds the PowerSync Service: MongoDB post-images and a replication user (`db/powersync.js`), Sync Streams, the API's JWKS for auth, and an idempotent `POST /api/sales`. See [SPEC_POWERSYNC_EXISTING_API.md](SPEC_POWERSYNC_EXISTING_API.md). |
+| `powersync-flutter` | Makes the app offline-first: the PowerSync Dart SDK, local reads, writes through the upload queue, a sync status line, and a banner for rejected writes. |
 
 ## Prerequisites
 
@@ -33,6 +34,8 @@ Switching from `main` with an existing volume: `docker compose down -v` first, s
 
 The app makes up a terminal ID on first launch. Every terminal is in the same store.
 
+The app reads and writes a local SQLite database that PowerSync keeps in sync, so it works offline: sales and refunds rung up without a network upload through the same `POST /api/sales` when it's back. A line under the title says when it's offline or has changes waiting, and a banner shows a write the API refused (a refund of a sale that another terminal already refunded).
+
 ## The back office
 
 There's no admin UI. Change the catalog with `mongosh`, as root (the password is in `.env`):
@@ -43,6 +46,6 @@ mdb 'db.products.updateOne({ sku: "LATTE" }, { $set: { price: Decimal128("4.75")
 mdb 'db.products.updateOne({ sku: "BAGEL" }, { $set: { active: false } })'
 ```
 
-The app shows these after **Refresh**.
+On `main`, the app shows these after **Refresh**. With PowerSync, they reach the terminals in well under a second (0.11–0.16 s from the update to the display, measured on an emulator).
 
 To start over with an empty database: `docker compose down -v`.

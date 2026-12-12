@@ -1,47 +1,70 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:powersync/powersync.dart' hide Column;
 
-import 'api.dart';
+import 'sync.dart';
 
-const couldNotReach = "Couldn't reach the server. Check your connection and try again.";
+class Product {
+  Product.fromRow(Map<String, dynamic> r) : id = r['id'], sku = r['sku'], name = r['name'], price = r['price'];
+  final String id;
+  final String sku;
+  final String name;
+  final double price;
+}
+
+class Sale {
+  Sale.fromRow(Map<String, dynamic> r)
+    : id = r['id'],
+      terminalId = r['terminal_id'] ?? '',
+      soldAt = DateTime.parse(r['sold_at']),
+      total = r['total'],
+      kind = r['kind'],
+      items = r['items'],
+      refunded = r['refunded'] == 1;
+  final String id;
+  final String terminalId;
+  final DateTime soldAt;
+  final double total;
+  final String kind;
+  final int items;
+  final bool refunded;
+}
+
+/// The same shape as the API's `GET /api/sales`: the 20 most recent sales and refunds.
+const recentSalesSql = '''
+SELECT s.id, s.terminal_id, s.sold_at, s.total, s.kind, s.original_sale_id,
+       (SELECT COALESCE(SUM(l.qty), 0) FROM sale_lines l WHERE l.sale_id = s.id) AS items,
+       EXISTS (SELECT 1 FROM sales r WHERE r.original_sale_id = s.id) AS refunded
+FROM sales s ORDER BY s.sold_at DESC LIMIT 20
+''';
 
 class RegisterScreen extends StatefulWidget {
-  const RegisterScreen({super.key, required this.api});
-  final Api api;
+  const RegisterScreen({super.key, required this.db, required this.terminalId, required this.uploader});
+  final PowerSyncDatabase db;
+  final String terminalId;
+  final SaleUploader uploader;
 
   @override
   State<RegisterScreen> createState() => _RegisterScreenState();
 }
 
 class _RegisterScreenState extends State<RegisterScreen> {
-  List<Product> products = [];
-  List<Sale> sales = [];
   final cart = <Product>[];
-  String? banner;
+  // Created once, not in build(), so a rebuild doesn't re-subscribe.
+  late final Stream<List<Product>> products;
+  late final Stream<List<Sale>> sales;
+  late final Stream<bool> pending;
 
-  Api get api => widget.api;
+  PowerSyncDatabase get db => widget.db;
 
   @override
   void initState() {
     super.initState();
-    load();
+    products = db
+        .watch('SELECT id, sku, name, price FROM products ORDER BY name')
+        .map((rows) => rows.map(Product.fromRow).toList());
+    sales = db.watch(recentSalesSql).map((rows) => rows.map(Sale.fromRow).toList());
+    pending = db.watch('SELECT EXISTS(SELECT 1 FROM ps_crud) AS pending').map((rows) => rows.first['pending'] == 1);
   }
-
-  /// Loads the catalog and recent sales from the API. No cache: on error, the screen keeps what it had.
-  Future<void> load() async {
-    try {
-      final p = await api.products();
-      final s = await api.sales();
-      setState(() {
-        products = p;
-        sales = s;
-      });
-    } catch (e) {
-      showError(e);
-    }
-  }
-
-  /// A 4xx shows the API's error text; anything else means the request didn't get through.
-  void showError(Object e) => setState(() => banner = e is ApiException && e.status < 500 ? e.message : couldNotReach);
 
   /// The sum of the lines that get stored (each line's current price × qty), rounded to cents.
   double total(List<Product> items) =>
@@ -56,80 +79,94 @@ class _RegisterScreenState extends State<RegisterScreen> {
     return qty.values.toList();
   }
 
+  /// Records the sale locally, in one transaction. PowerSync uploads it when it can.
   Future<void> charge() async {
-    setState(() => banner = null);
     final items = [...cart];
-    try {
-      await api.postSale({
-        'kind': 'sale',
-        'total': total(items),
-        'original_sale_id': null,
-        'lines': [
-          for (final (p, qty) in grouped(items)) {'product_id': p.id, 'qty': qty, 'unit_price': p.price},
-        ],
-      });
-      setState(cart.clear);
-    } catch (e) {
-      showError(e); // The cart stays, so the cashier can press Charge again.
-      if (!(e is ApiException && e.status < 500)) return;
-    }
-    await load();
+    await db.writeTransaction((tx) async {
+      final saleId = (await tx.get('SELECT uuid() AS id'))['id'] as String;
+      await tx.execute(
+        "INSERT INTO sales (id, terminal_id, sold_at, total, kind) "
+        "VALUES (?, ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), ?, 'sale')",
+        [saleId, widget.terminalId, total(items)],
+      );
+      for (final (product, qty) in grouped(items)) {
+        await tx.execute(
+          'INSERT INTO sale_lines (id, sale_id, product_id, qty, unit_price) VALUES (uuid(), ?, ?, ?, ?)',
+          [saleId, product.id, qty, product.price],
+        );
+      }
+    });
+    setState(cart.clear);
   }
 
-  Future<void> refund(Sale sale) async {
-    setState(() => banner = null);
-    try {
-      await api.postSale({'kind': 'refund', 'total': sale.total, 'original_sale_id': sale.id, 'lines': []});
-    } catch (e) {
-      showError(e);
-      if (!(e is ApiException && e.status < 500)) return;
-    }
-    await load();
-  }
+  Future<void> refund(Sale sale) => db.execute(
+    "INSERT INTO sales (id, terminal_id, sold_at, total, kind, original_sale_id) "
+    "VALUES (uuid(), ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), ?, 'refund', ?)",
+    [widget.terminalId, sale.total, sale.id],
+  );
+
+  /// "Offline." / "Offline. Changes pending." / "Changes pending." (connected, but uploads failing), or nothing.
+  Widget statusLine(TextStyle? style) => StreamBuilder<SyncStatus>(
+    stream: db.statusStream,
+    initialData: db.currentStatus,
+    builder: (context, status) => StreamBuilder<bool>(
+      stream: pending,
+      builder: (context, pending) {
+        final connected = status.data?.connected ?? false;
+        final hasPending = pending.data ?? false;
+        final text = !connected
+            ? (hasPending ? 'Offline. Changes pending.' : 'Offline.')
+            : (hasPending ? 'Changes pending.' : null);
+        if (text == null) return const SizedBox.shrink();
+        return Semantics(
+          identifier: 'sync_status',
+          child: Text(text, style: style),
+        );
+      },
+    ),
+  );
 
   @override
   Widget build(BuildContext context) {
     final t = Theme.of(context).textTheme;
     return Scaffold(
       appBar: AppBar(
+        toolbarHeight: 72,
         title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             const Text('Register'),
-            Text(api.terminalId, style: t.bodySmall),
+            Text(widget.terminalId, style: t.bodySmall),
+            statusLine(t.bodySmall),
           ],
         ),
-        actions: [
-          Semantics(
-            identifier: 'refresh',
-            child: TextButton(
-              onPressed: () {
-                setState(() => banner = null);
-                load();
-              },
-              child: const Text('Refresh'),
-            ),
-          ),
-        ],
       ),
       body: ListView(
         padding: const EdgeInsets.all(12),
         children: [
-          if (banner != null) ErrorBanner(text: banner!, onDismiss: () => setState(() => banner = null)),
+          ValueListenableBuilder(
+            valueListenable: widget.uploader.rejection,
+            builder: (context, rejection, _) => rejection == null
+                ? const SizedBox.shrink()
+                : ErrorBanner(text: rejection, onDismiss: () => widget.uploader.rejection.value = null),
+          ),
           Text('Catalog', style: t.titleMedium),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              for (final p in products)
-                Semantics(
-                  identifier: 'product-${p.sku}',
-                  child: OutlinedButton(
-                    onPressed: () => setState(() => cart.add(p)),
-                    child: Text('${p.name} ${money(p.price)}'),
+          StreamBuilder(
+            stream: products,
+            builder: (context, snapshot) => Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final p in snapshot.data ?? <Product>[])
+                  Semantics(
+                    identifier: 'product-${p.sku}',
+                    child: OutlinedButton(
+                      onPressed: () => setState(() => cart.add(p)),
+                      child: Text('${p.name} ${money(p.price)}'),
+                    ),
                   ),
-                ),
-            ],
+              ],
+            ),
           ),
           const SizedBox(height: 16),
           Semantics(
@@ -173,7 +210,12 @@ class _RegisterScreenState extends State<RegisterScreen> {
           ),
           const SizedBox(height: 16),
           Text('Recent sales', style: t.titleMedium),
-          for (final s in sales) SaleRow(sale: s, onRefund: () => refund(s)),
+          StreamBuilder(
+            stream: sales,
+            builder: (context, snapshot) => Column(
+              children: [for (final s in snapshot.data ?? <Sale>[]) SaleRow(sale: s, onRefund: () => refund(s))],
+            ),
+          ),
         ],
       ),
     );
