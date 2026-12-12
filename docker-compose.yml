@@ -1,0 +1,53 @@
+name: mongodb-flutter-pos
+
+services:
+  # MongoDB with access control on. A replica set (needed for multi-document transactions)
+  # with auth needs a keyFile for internal authentication; it's generated on first start.
+  mongo:
+    image: mongo:8.0.40
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: root
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:?Set MONGO_ROOT_PASSWORD in .env (cp .env.template .env)}
+    entrypoint: >-
+      bash -c 'test -f /data/db/keyfile || { openssl rand -base64 756 > /data/db/keyfile; chmod 400 /data/db/keyfile; chown mongodb:mongodb /data/db/keyfile; };
+      exec docker-entrypoint.sh mongod --replSet rs0 --keyFile /data/db/keyfile --bind_ip_all --quiet'
+    volumes:
+      - mongo-data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"] # ping needs no login
+      interval: 2s
+      retries: 60
+    restart: unless-stopped
+
+  # One-shot: starts the replica set, then runs the db/ scripts on an empty `pos` database.
+  mongo-rs-init:
+    image: mongo:8.0.40
+    depends_on:
+      mongo:
+        condition: service_healthy
+    environment:
+      MONGO_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:?Set MONGO_ROOT_PASSWORD in .env (cp .env.template .env)}
+      POS_API_PASSWORD: ${POS_API_PASSWORD:?Set POS_API_PASSWORD in .env (cp .env.template .env)}
+    volumes:
+      - ./db:/db:ro
+    restart: on-failure
+    entrypoint: >-
+      sh -c 'mongosh --host mongo:27017 -u root -p "$$MONGO_ROOT_PASSWORD" --authenticationDatabase admin --quiet /db/rs-init.js'
+
+  server:
+    build: ./server
+    depends_on:
+      mongo-rs-init:
+        condition: service_completed_successfully
+    environment:
+      MONGODB_URI: mongodb://pos_api:${POS_API_PASSWORD:?Set POS_API_PASSWORD in .env (cp .env.template .env)}@mongo:27017/pos
+      KEYS_DIR: /keys
+    volumes:
+      - api-keys:/keys
+    ports:
+      - "8081:8081"
+    restart: unless-stopped
+
+volumes:
+  mongo-data:
+  api-keys:
