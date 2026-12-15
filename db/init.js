@@ -1,5 +1,4 @@
 // The app's database: collections, validators, indexes, seed data, and the API's user.
-// mongo-rs-init runs it once, on an empty `pos` database.
 const pos = db.getSiblingDB('pos');
 
 pos.createCollection('products', {
@@ -29,7 +28,7 @@ pos.createCollection('sales', {
         sold_at: { bsonType: 'date' }, // UTC
         total: { bsonType: 'decimal' },
         kind: { enum: ['sale', 'refund'] },
-        original_sale_id: { bsonType: ['binData', 'null'] }, // the sale a refund refunds
+        original_sale_id: { bsonType: ['binData', 'null'] }, // for a refund, the sale it refunds
       },
     },
   },
